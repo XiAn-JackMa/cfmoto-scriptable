@@ -49,7 +49,7 @@
 
 3. 登录成功后，Scriptable 里会直接弹出一次卡片预览。
 
-> 登录态存在本机的 `cfmoto_token.txt` 里，**不会**写死在脚本代码里。
+> 登录态存在 Keychain（`cfmoto_token_v1`）并兼容写一份 `cfmoto_token.txt`，**不会**写死在脚本代码里。
 
 ---
 
@@ -136,9 +136,9 @@ interfaceversion: 2
 ### 6.1 每次运行做什么（顺序固定）
 
 ```
-读 cfmoto_token.txt  → 没有 token：小组件显示「⚠️ 未登录」
+读 Keychain/文件里的 token → 没有 token：小组件显示「⚠️ 未登录」
         ↓
-读 cfmoto_cache.json → 取缓存的 deviceId、车辆照片 base64
+读 Keychain/cfmoto_cache.json → 取缓存的 deviceId（small 小组件不加载照片）
         ↓
 deviceId 有效？（必须是正整数，-1/0/空 都算无效）
    ├─ 否 → GET mine?position=1（最多试 4 次，间隔 1.5s）
@@ -166,11 +166,12 @@ buildWidget() 渲染（小/中/大）→ Script.setWidget()
 
 | 文件 | 内容 | 何时写 / 清 |
 | --- | --- | --- |
-| `cfmoto_token.txt` | `ticket=…; user_id=…` | 登录成功时写；「删除 Token」时删 |
-| `cfmoto_cache.json` | `{ "deviceId": "12345", "vehicleImageBase64": "iVBOR…" }` | 拿到有效 deviceId、或换照片时写；`saveToken`（换 token）和 `deleteToken` 会删掉它；detail 返回 code≠0 时只把 deviceId 清空 |
+| Keychain `cfmoto_token_v1` + `cfmoto_token.txt` | `ticket=…; user_id=…` | 登录成功时两处都写；「删除 Token」时两处都删。Keychain 在 App 与小组件之间共享 |
+| Keychain `cfmoto_device_id_v1` + `cfmoto_cache.json` | `{ "deviceId": "12345" }` | 拿到有效 deviceId 时写；`saveToken`（换 token）和 `deleteToken` 会删掉；detail 返回 code≠0 时只把 deviceId 清空 |
+| `cfmoto_carimg.txt` | 车辆照片 base64（最长边缩到 ≤600px） | 下载照片后写；**small 小组件不读它**（省内存） |
 
 - **deviceId 只认正整数**（`normalizeDeviceId`）。服务端在“车型还没同步 / 账号下没车”时会回 `-1` 这种占位值，旧版本会把它写进缓存，之后每次都请求 `detail/v1?deviceId=-1&type=2` → 一直 500。现在这种值会被判定为无效：不会缓存，读缓存时也会被丢掉、自动重新走 `mine`。
-- 车辆照片只下载一次（base64 存在缓存里）；想换图就先删掉 `cfmoto_cache.json`。
+- 车辆照片只下载一次（base64 缩到 ≤600px，存在 `cfmoto_carimg.txt`）；想换图删掉它即可。
 
 ### 6.4 App 内的操作菜单
 

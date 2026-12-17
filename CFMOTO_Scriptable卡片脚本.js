@@ -16,6 +16,10 @@ const APP_SECRET = "6111dac838d2f918347c5bb739483215e4eeb62a";
 // 🔑 Token（cookie）不再硬编码：首次运行会弹框输入并保存，之后自动读取。
 let TOKEN = "";
 const TOKEN_FILE = "cfmoto_token.txt";
+// Keychain 在 App 与小组件（Widget extension）之间共享 —— 文件容器 iOS 27.2 上不一定互通。
+const KEYCHAIN_TOKEN_KEY = "cfmoto_token_v1";
+const KEYCHAIN_DEVICE_KEY = "cfmoto_device_id_v1";
+const KEYCHAIN_LOG_KEY = "cfmoto_widget_log_v1";
 
 // 车辆设备ID（可留空，脚本会自动从 mine 接口获取；填了则跳过 mine）
 const DEVICE_ID = "";
@@ -326,6 +330,9 @@ function loadCarImageB64() {
 
 function clearCarCache() {
   try {
+    if (Keychain.contains(KEYCHAIN_DEVICE_KEY)) Keychain.remove(KEYCHAIN_DEVICE_KEY);
+  } catch (_) {}
+  try {
     const fm = FileManager.local();
     [CACHE_FILE, IMG_FILE].forEach((n) => {
       const p = fm.joinPath(fm.documentsDirectory(), n);
@@ -348,6 +355,15 @@ function loadCache() {
         } catch (_) {}
         delete obj.vehicleImageBase64;
       }
+      // 文件里没有 deviceId 时，从 Keychain 取
+      if (!obj.deviceId) {
+        try {
+          if (Keychain.contains(KEYCHAIN_DEVICE_KEY)) {
+            const kd = String(Keychain.get(KEYCHAIN_DEVICE_KEY) || "");
+            if (kd) obj.deviceId = kd;
+          }
+        } catch (_) {}
+      }
       return obj;
     }
   } catch (_) {}
@@ -362,6 +378,14 @@ function saveCache(obj) {
       fm.writeString(fm.joinPath(fm.documentsDirectory(), IMG_FILE), o.vehicleImageBase64);
     }
     delete o.vehicleImageBase64;
+    // deviceId 同步一份到 Keychain（App 与小组件的文件容器可能不通）
+    if (Object.prototype.hasOwnProperty.call(o, "deviceId")) {
+      try {
+        const dv = String(o.deviceId || "");
+        if (dv) Keychain.set(KEYCHAIN_DEVICE_KEY, dv);
+        else if (Keychain.contains(KEYCHAIN_DEVICE_KEY)) Keychain.remove(KEYCHAIN_DEVICE_KEY);
+      } catch (_) {}
+    }
     fm.writeString(fm.joinPath(fm.documentsDirectory(), CACHE_FILE), JSON.stringify(o));
   } catch (e) {
     console.error("[saveCache]", String(e && e.message || e));
@@ -370,19 +394,36 @@ function saveCache(obj) {
 
 // ================= Token 存取（单独文件，不混进缓存）=================
 function loadToken() {
+  // 1) Keychain 优先（App 与小组件都读得到）
+  try {
+    if (Keychain.contains(KEYCHAIN_TOKEN_KEY)) {
+      const k = String(Keychain.get(KEYCHAIN_TOKEN_KEY) || "").trim();
+      if (k) return k;
+    }
+  } catch (_) {}
+  // 2) 老的文件（迁移：读到就顺便写进 Keychain）
   try {
     const fm = FileManager.local();
     const p = fm.joinPath(fm.documentsDirectory(), TOKEN_FILE);
-    if (fm.fileExists(p)) return String(fm.readString(p) || "").trim();
+    if (fm.fileExists(p)) {
+      const v = String(fm.readString(p) || "").trim();
+      if (v) { try { Keychain.set(KEYCHAIN_TOKEN_KEY, v); } catch (_) {} }
+      return v;
+    }
   } catch (_) {}
   return "";
 }
 
 function saveToken(t) {
+  const v = String(t || "").trim();
+  // Keychain（主）+ 文件（兼容旧版本）
+  try { Keychain.set(KEYCHAIN_TOKEN_KEY, v); } catch (e) {
+    console.error("[saveToken:keychain]", String(e && e.message || e));
+  }
   try {
     const fm = FileManager.local();
     const p = fm.joinPath(fm.documentsDirectory(), TOKEN_FILE);
-    fm.writeString(p, String(t || "").trim());
+    fm.writeString(p, v);
     // 换 token/账号时，清掉旧的 deviceId + 车辆图片缓存，强制重新从 mine 获取
     clearCarCache();
   } catch (e) {
@@ -392,10 +433,11 @@ function saveToken(t) {
 
 function deleteToken() {
   try {
+    try { if (Keychain.contains(KEYCHAIN_TOKEN_KEY)) Keychain.remove(KEYCHAIN_TOKEN_KEY); } catch (_) {}
     const fm = FileManager.local();
     const p = fm.joinPath(fm.documentsDirectory(), TOKEN_FILE);
     if (fm.fileExists(p)) fm.remove(p);
-    // 同时清掉车辆缓存
+    // 同时清掉车辆缓存（文件 + Keychain）
     clearCarCache();
     return true;
   } catch (e) {
@@ -745,23 +787,33 @@ function buildFallback(title, message) {
 
 // 小组件里跑的时候把关键步骤写进日志文件（App 内运行时会在控制台打印上次日志，方便排查）
 function widgetLog(msg) {
+  if (!config.runsInWidget) return;
+  const line = new Date().toISOString() + " " + msg + "\n";
+  let s = line;
   try {
-    if (!config.runsInWidget) return;
     const fm = FileManager.local();
     const p = fm.joinPath(fm.documentsDirectory(), "cfmoto_widget.log");
-    let s = fm.fileExists(p) ? String(fm.readString(p) || "") : "";
-    s += new Date().toISOString() + " " + msg + "\n";
+    s = (fm.fileExists(p) ? String(fm.readString(p) || "") : "") + line;
     if (s.length > 4000) s = s.slice(-2500);
     fm.writeString(p, s);
   } catch (_) {}
+  // 再写一小段进 Keychain：万一小组件与 App 的文件目录不通，App 也能读到
+  try { Keychain.set(KEYCHAIN_LOG_KEY, s.slice(-600)); } catch (_) {}
 }
 
 function readWidgetLog() {
   try {
     const fm = FileManager.local();
     const p = fm.joinPath(fm.documentsDirectory(), "cfmoto_widget.log");
-    return fm.fileExists(p) ? String(fm.readString(p) || "") : "";
-  } catch (_) { return ""; }
+    if (fm.fileExists(p)) {
+      const v = String(fm.readString(p) || "");
+      if (v) return v;
+    }
+  } catch (_) {}
+  try {
+    if (Keychain.contains(KEYCHAIN_LOG_KEY)) return String(Keychain.get(KEYCHAIN_LOG_KEY) || "");
+  } catch (_) {}
+  return "";
 }
 
 // ================= 入口 =================
@@ -776,6 +828,7 @@ async function main() {
     // —— Token：读本地；App 内可登录/删除，组件内只读不弹框 ——
     TOKEN = loadToken();
     if (isWidget) {
+      widgetLog("token=" + (TOKEN ? "yes" : "no"));
       if (!TOKEN) {
         // 组件里不能弹交互框，提示去 Scriptable App 里运行登录
         Script.setWidget(buildFallback("⚠️ 未登录", "请打开 Scriptable 运行此脚本，登录后再使用。"));
