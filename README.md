@@ -17,7 +17,7 @@
 - 最近一次骑行的日期/里程/终点（中、大卡片）
 - 车辆照片（中、大卡片）+「最后上报」时间
 
-数据**完全来自春风 App 的接口**（`c.cfmoto.com`），脚本自行实现 App 的签名算法，没有第三方服务。
+数据**完全来自春风 App 的接口**（`c.cfmoto.com`），签名算法参考自 GitHub 上同类型的签到脚本，没有第三方服务。
 
 ---
 
@@ -28,7 +28,7 @@
    - 最简单：在电脑上复制脚本全文 → 打开 Scriptable → 右上角 **+** 新建脚本 → 粘贴 → 命名（比如「春风车况」）→ 完成。
    - 或者把 `.js` 文件拷进 iCloud Drive 的 Scriptable 目录（Files App 里能看到）。
 
-> ⚠️ 脚本里的 `APP_ID` / `APP_SECRET` 是从官方 App（`com.klicen.*`，易联/开立讯）反编译得到的；这个脚本属于**个人自用**工具，不要大范围传播或用于商业用途。
+> ⚠️ 脚本里的 `APP_ID` / `APP_SECRET` 与签名方式来自 GitHub 上同类型的签到脚本；这个脚本属于**个人自用**工具，不要大范围传播或用于商业用途。
 
 ---
 
@@ -100,7 +100,7 @@ interfaceversion: 2
 - `query排序串` = 把 query 参数按 key 排序后 `k=v&k=v` 拼接（空参数时不拼）
 - POST 的签名串是 **JSON body + param + APP_SECRET**（不拼 query）
 
-> 签名算法与抓包一致（反编译自 `RequestSignInterceptor`）。
+> 签名算法来自 GitHub 上同类型的签到脚本，已与抓包结果核对一致。
 
 ### 5.3 卡片字段 → 接口字段对照
 
@@ -204,7 +204,7 @@ buildWidget() 渲染（小/中/大）→ Script.setWidget()
 ```js
 const BASE = "https://c.cfmoto.com";
 const APP_ID = "gxNLnk9s";
-const APP_SECRET = "…";          // 从官方 App 反编译得到
+const APP_SECRET = "…";          // 来自 GitHub 同类型签到脚本
 const DEVICE_ID = "";            // 留空自动从 mine 取；填了则跳过 mine（必须是数字）
 const TYPE = "2";                // detail/v1 的 type，固定 2
 const UA = "MOBILE|Android|…";   // 伪装成官方 App 的 UA
@@ -216,6 +216,6 @@ const UA = "MOBILE|Android|…";   // 伪装成官方 App 的 UA
 
 ## 9. 免责 / 合规提示
 
-- 脚本调用的是春风官方 App 的私有接口与签名密钥（来自反编译），**仅限个人自用**学习/查询自己的车辆；
+- 脚本调用的是春风官方 App 的私有接口与签名方式（来自 GitHub 上同类型签到脚本），**仅限个人自用**学习/查询自己的车辆；
 - 接口和签名可能随 App 版本更新而失效；
 - 不要把账号、Token、`APP_SECRET` 分享到公开仓库 / 群里。

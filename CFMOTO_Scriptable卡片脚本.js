@@ -6,7 +6,7 @@
 //        → 解析后渲染为小组件卡片（小/中/大）。
 // 签名算  sign = md5( sha1( query排序串 + "appId=..&nonce=..&timestamp=.." + APP_SECRET ) 11
 //   nonce = 16位随机字母数字 + 当前毫秒时间戳
-// 已验证与真实抓包一致。
+// 签名方式来自 GitHub 同类型签到脚本，已验证与真实抓包一致。
 
 // ================= 配置区 =================
 const BASE = "https://c.cfmoto.com";
