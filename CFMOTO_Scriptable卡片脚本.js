@@ -192,11 +192,13 @@ function normalizeDeviceId(v) {
 }
 
 // ================= 数据获取 =================
-async function fetchVehicleData() {
+async function fetchVehicleData(wantImage) {
+  if (wantImage === undefined) wantImage = true;
   const cache = loadCache();
   // 缓存里若有脏值（比如上一版留下的 -1），这里会被 normalizeDeviceId 丢掉、重新走 mine
   let deviceId = normalizeDeviceId(DEVICE_ID) || normalizeDeviceId(cache.deviceId);
-  let image = imageFromBase64(cache.vehicleImageBase64 || "");
+  // small 小组件用不到车辆照片 —— 不 base64 解码、不占内存
+  let image = wantImage ? imageFromBase64(loadCarImageB64()) : null;
 
   // 无有效 deviceId 时，调 mine 接口拿 deviceId + 车辆图片，并缓存
   if (!deviceId) {
@@ -229,13 +231,17 @@ async function fetchVehicleData() {
     }
     deviceId = info.deviceId;
     // 只缓存**合法**的 deviceId（即使图片下载失败，下次也不用再调 mine）
-    saveCache({ deviceId: deviceId, vehicleImageBase64: cache.vehicleImageBase64 || "" });
-    const img = await imageFromField(info.picUrl);
-    if (img) {
-      const b64 = imageToBase64(img);
-      if (b64) {
-        image = img;
-        saveCache({ deviceId: deviceId, vehicleImageBase64: b64 });
+    saveCache({ deviceId: deviceId });
+    if (wantImage) {
+      const img = await imageFromField(info.picUrl);
+      if (img) {
+        // 缩到最长边 600 再存：省内存 / 省缓存
+        const smallImg = shrinkImage(img, 600);
+        const b64 = imageToBase64(smallImg);
+        if (b64) {
+          image = smallImg;
+          saveCache({ deviceId: deviceId, vehicleImageBase64: b64 });
+        }
       }
     }
   }
@@ -248,13 +254,14 @@ async function fetchVehicleData() {
   const resp = await signedRequest("/cfmotoservervehicle/app/vehicle/detail/v1", { deviceId: deviceId, type: TYPE });
   if (resp.code !== 0) {
     // 缓存的 deviceId 可能已失效（换车/换账号）：清掉它，让下次重新走 mine
-    saveCache({ deviceId: "", vehicleImageBase64: cache.vehicleImageBase64 || "" });
+    saveCache({ deviceId: "" });
     throw new Error("接口返回 code=" + resp.code + " " + (resp.msg || "") + "（已清掉缓存的 deviceId，下次会自动重新获取）");
   }
 
   // 无缓存图时，回退到 detail 里的 vehicleTypeImageUrl
-  if (!image && resp.data && resp.data.vehicleTypeImageUrl) {
-    image = await imageFromField(resp.data.vehicleTypeImageUrl);
+  if (wantImage && !image && resp.data && resp.data.vehicleTypeImageUrl) {
+    const fb = await imageFromField(resp.data.vehicleTypeImageUrl);
+    if (fb) image = shrinkImage(fb, 600);
   }
 
   return { data: resp.data, image: image };
@@ -303,13 +310,46 @@ function drawBar(percent, width, height, barColor, bgColor) {
 }
 
 // ================= 本地缓存（deviceId + 车辆图片 base64）=================
+// 照片 base64 单独一个文件，不塞进 JSON —— 小组件内存很紧（官方文档：用多了会崩、渲染不出来），
+// deviceId 缓存要尽量小；而且 small 小组件根本不需要图片。
 const CACHE_FILE = "cfmoto_cache.json";
+const IMG_FILE = "cfmoto_carimg.txt";
+
+function loadCarImageB64() {
+  try {
+    const fm = FileManager.local();
+    const p = fm.joinPath(fm.documentsDirectory(), IMG_FILE);
+    if (fm.fileExists(p)) return String(fm.readString(p) || "");
+  } catch (_) {}
+  return "";
+}
+
+function clearCarCache() {
+  try {
+    const fm = FileManager.local();
+    [CACHE_FILE, IMG_FILE].forEach((n) => {
+      const p = fm.joinPath(fm.documentsDirectory(), n);
+      if (fm.fileExists(p)) fm.remove(p);
+    });
+  } catch (_) {}
+}
 
 function loadCache() {
   try {
     const fm = FileManager.local();
     const p = fm.joinPath(fm.documentsDirectory(), CACHE_FILE);
-    if (fm.fileExists(p)) return JSON.parse(fm.readString(p));
+    if (fm.fileExists(p)) {
+      const obj = JSON.parse(fm.readString(p)) || {};
+      // 旧版本把照片 base64 放在 JSON 里 —— 顺手迁移到独立文件
+      if (obj.vehicleImageBase64) {
+        try {
+          const ip = fm.joinPath(fm.documentsDirectory(), IMG_FILE);
+          if (!fm.fileExists(ip)) fm.writeString(ip, obj.vehicleImageBase64);
+        } catch (_) {}
+        delete obj.vehicleImageBase64;
+      }
+      return obj;
+    }
   } catch (_) {}
   return {};
 }
@@ -317,8 +357,12 @@ function loadCache() {
 function saveCache(obj) {
   try {
     const fm = FileManager.local();
-    const p = fm.joinPath(fm.documentsDirectory(), CACHE_FILE);
-    fm.writeString(p, JSON.stringify(obj));
+    const o = Object.assign({}, obj || {});
+    if (typeof o.vehicleImageBase64 === "string" && o.vehicleImageBase64) {
+      fm.writeString(fm.joinPath(fm.documentsDirectory(), IMG_FILE), o.vehicleImageBase64);
+    }
+    delete o.vehicleImageBase64;
+    fm.writeString(fm.joinPath(fm.documentsDirectory(), CACHE_FILE), JSON.stringify(o));
   } catch (e) {
     console.error("[saveCache]", String(e && e.message || e));
   }
@@ -340,10 +384,7 @@ function saveToken(t) {
     const p = fm.joinPath(fm.documentsDirectory(), TOKEN_FILE);
     fm.writeString(p, String(t || "").trim());
     // 换 token/账号时，清掉旧的 deviceId + 车辆图片缓存，强制重新从 mine 获取
-    try {
-      const cp = fm.joinPath(fm.documentsDirectory(), CACHE_FILE);
-      if (fm.fileExists(cp)) fm.remove(cp);
-    } catch (_) {}
+    clearCarCache();
   } catch (e) {
     console.error("[saveToken]", String(e && e.message || e));
   }
@@ -355,10 +396,7 @@ function deleteToken() {
     const p = fm.joinPath(fm.documentsDirectory(), TOKEN_FILE);
     if (fm.fileExists(p)) fm.remove(p);
     // 同时清掉车辆缓存
-    try {
-      const cp = fm.joinPath(fm.documentsDirectory(), CACHE_FILE);
-      if (fm.fileExists(cp)) fm.remove(cp);
-    } catch (_) {}
+    clearCarCache();
     return true;
   } catch (e) {
     console.error("[deleteToken]", String(e && e.message || e));
@@ -457,6 +495,22 @@ async function imageFromField(val) {
     } catch (_) { return null; }
   }
   return imageFromBase64(s);
+}
+
+// 车辆照片最长边缩到 <= maxSide 再存 base64：省内存也省缓存体积
+function shrinkImage(img, maxSide) {
+  try {
+    const sz = img.size;
+    if (!sz || !sz.width || !sz.height) return img;
+    const m = Math.max(sz.width, sz.height);
+    if (m <= maxSide) return img;
+    const k = maxSide / m;
+    const dc = new DrawContext();
+    dc.size = new Size(Math.round(sz.width * k), Math.round(sz.height * k));
+    dc.opaque = false;
+    dc.drawImageInRect(img, new Rect(0, 0, dc.size.width, dc.size.height));
+    return dc.getImage() || img;
+  } catch (_) { return img; }
 }
 
 function extractMineInfo(mine) {
@@ -689,10 +743,35 @@ function buildFallback(title, message) {
   return w;
 }
 
+// 小组件里跑的时候把关键步骤写进日志文件（App 内运行时会在控制台打印上次日志，方便排查）
+function widgetLog(msg) {
+  try {
+    if (!config.runsInWidget) return;
+    const fm = FileManager.local();
+    const p = fm.joinPath(fm.documentsDirectory(), "cfmoto_widget.log");
+    let s = fm.fileExists(p) ? String(fm.readString(p) || "") : "";
+    s += new Date().toISOString() + " " + msg + "\n";
+    if (s.length > 4000) s = s.slice(-2500);
+    fm.writeString(p, s);
+  } catch (_) {}
+}
+
+function readWidgetLog() {
+  try {
+    const fm = FileManager.local();
+    const p = fm.joinPath(fm.documentsDirectory(), "cfmoto_widget.log");
+    return fm.fileExists(p) ? String(fm.readString(p) || "") : "";
+  } catch (_) { return ""; }
+}
+
 // ================= 入口 =================
 async function main() {
   const family = (config.widgetFamily || "medium");
   const isWidget = !!config.runsInWidget || !!config.widgetFamily;
+  if (isWidget) widgetLog("start family=" + family);
+  if (!isWidget) {
+    try { console.log("[CFMOTO] 上次小组件日志:\n" + readWidgetLog().slice(-900)); } catch (_) {}
+  }
   try {
     // —— Token：读本地；App 内可登录/删除，组件内只读不弹框 ——
     TOKEN = loadToken();
@@ -749,10 +828,13 @@ async function main() {
       }
     }
 
-    const { data: d, image } = await fetchVehicleData();
+    // small 尺寸用不到车辆照片：不求图、不解码、不占内存
+    const { data: d, image } = await fetchVehicleData(family !== "small");
+    if (isWidget) widgetLog("fetched ok");
     const w = buildWidget(d, family, image);
     if (isWidget) {
       Script.setWidget(w);
+      widgetLog("setWidget ok");
     } else {
       await w.presentMedium();
       Script.setWidget(w);
@@ -760,6 +842,7 @@ async function main() {
   } catch (e) {
     const msg = String(e && e.message || e);
     console.error("[CFMOTO] error:", msg);
+    if (isWidget) widgetLog("ERROR " + msg);
     const w = buildFallback("⚠️ 获取失败", msg.slice(0, 60));
     if (isWidget) {
       Script.setWidget(w);
