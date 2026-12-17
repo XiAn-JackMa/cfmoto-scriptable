@@ -199,10 +199,12 @@ function normalizeDeviceId(v) {
 async function fetchVehicleData(wantImage) {
   if (wantImage === undefined) wantImage = true;
   const cache = loadCache();
+  if (config.runsInWidget) widgetLog("cache dev=" + (cache.deviceId || "none"));
   // 缓存里若有脏值（比如上一版留下的 -1），这里会被 normalizeDeviceId 丢掉、重新走 mine
   let deviceId = normalizeDeviceId(DEVICE_ID) || normalizeDeviceId(cache.deviceId);
-  // small 小组件用不到车辆照片 —— 不 base64 解码、不占内存
+  // 小组件不加载车辆照片：base64 解码 / Image 会把小组件进程撑爆（系统直接杀，白屏）
   let image = wantImage ? imageFromBase64(loadCarImageB64()) : null;
+  if (config.runsInWidget) widgetLog("img=" + (image ? "ok" : "none"));
 
   // 无有效 deviceId 时，调 mine 接口拿 deviceId + 车辆图片，并缓存
   if (!deviceId) {
@@ -210,6 +212,7 @@ async function fetchVehicleData(wantImage) {
     let lastErr = null;
     // 首次登录后车型信息可能晚几秒才同步：mine 多试 4 次，别把坏值写进缓存
     for (let attempt = 1; attempt <= 4; attempt++) {
+      if (config.runsInWidget) widgetLog("mine try " + attempt);
       try {
         const mine = await signedRequest("/cfmotoservervehicle/app/vehicle/mine", { position: "1" });
         // mine 自己报错（token 过期、账号异常）也别当成“没同步”，把 code/msg 带出来
@@ -255,7 +258,9 @@ async function fetchVehicleData(wantImage) {
     throw new Error("deviceId 无效（" + deviceId + "），已跳过 detail 请求");
   }
 
+  if (config.runsInWidget) widgetLog("detail req dev=" + deviceId);
   const resp = await signedRequest("/cfmotoservervehicle/app/vehicle/detail/v1", { deviceId: deviceId, type: TYPE });
+  if (config.runsInWidget) widgetLog("detail resp code=" + (resp && resp.code));
   if (resp.code !== 0) {
     // 缓存的 deviceId 可能已失效（换车/换账号）：清掉它，让下次重新走 mine
     saveCache({ deviceId: "" });
@@ -881,8 +886,8 @@ async function main() {
       }
     }
 
-    // small 尺寸用不到车辆照片：不求图、不解码、不占内存
-    const { data: d, image } = await fetchVehicleData(family !== "small");
+    // 照片只在 App 内预览时加载：小组件（任何尺寸）都不下载/不解码照片，避免进程被系统杀掉
+    const { data: d, image } = await fetchVehicleData(!isWidget && family !== "small");
     if (isWidget) widgetLog("fetched ok");
     const w = buildWidget(d, family, image);
     if (isWidget) {
