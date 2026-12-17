@@ -202,8 +202,14 @@ async function fetchVehicleData(wantImage) {
   if (config.runsInWidget) widgetLog("cache dev=" + (cache.deviceId || "none"));
   // 缓存里若有脏值（比如上一版留下的 -1），这里会被 normalizeDeviceId 丢掉、重新走 mine
   let deviceId = normalizeDeviceId(DEVICE_ID) || normalizeDeviceId(cache.deviceId);
-  // 小组件不加载车辆照片：base64 解码 / Image 会把小组件进程撑爆（系统直接杀，白屏）
-  let image = wantImage ? imageFromBase64(loadCarImageB64()) : null;
+  // 小组件只解码 240px 缩略图；App 内预览才用 600px 显示图。
+  // 原图/大图在小组件里解码会内存超限被系统杀掉（白屏）。
+  let image = null;
+  if (wantImage) {
+    image = config.runsInWidget
+      ? imageFromBase64(loadCarThumbB64())
+      : imageFromBase64(loadCarImageB64());
+  }
   if (config.runsInWidget) widgetLog("img=" + (image ? "ok" : "none"));
 
   // 无有效 deviceId 时，调 mine 接口拿 deviceId + 车辆图片，并缓存
@@ -273,6 +279,9 @@ async function fetchVehicleData(wantImage) {
     if (fb) image = shrinkImage(fb, 600);
   }
 
+  // App 内拿到了显示图后，顺手生成小组件用的 240px 缩略图
+  if (!config.runsInWidget && image) ensureCarThumb(image);
+
   return { data: resp.data, image: image };
 }
 
@@ -323,6 +332,7 @@ function drawBar(percent, width, height, barColor, bgColor) {
 // deviceId 缓存要尽量小；而且 small 小组件根本不需要图片。
 const CACHE_FILE = "cfmoto_cache.json";
 const IMG_FILE = "cfmoto_carimg.txt";
+const THUMB_FILE = "cfmoto_carthumb.txt";   // 240px 缩略图，专门给小组件用
 
 function loadCarImageB64() {
   try {
@@ -333,13 +343,41 @@ function loadCarImageB64() {
   return "";
 }
 
+function loadCarThumbB64() {
+  try {
+    const fm = FileManager.local();
+    const p = fm.joinPath(fm.documentsDirectory(), THUMB_FILE);
+    if (fm.fileExists(p)) return String(fm.readString(p) || "");
+  } catch (_) {}
+  return "";
+}
+
+function saveCarThumb(b64) {
+  try {
+    const fm = FileManager.local();
+    fm.writeString(fm.joinPath(fm.documentsDirectory(), THUMB_FILE), String(b64 || ""));
+  } catch (_) {}
+}
+
+// 有显示图（App 用的 600px）就顺便做一张 240px 缩略图，供小组件低内存解码用。
+// 小组件直接解码原图/600px 会内存超限被杀（白屏），只解码 240px 就安全。
+function ensureCarThumb(img) {
+  try {
+    if (!img) return;
+    if (loadCarThumbB64()) return;
+    const t = shrinkImage(img, 240);
+    const b64 = imageToBase64(t);
+    if (b64) saveCarThumb(b64);
+  } catch (_) {}
+}
+
 function clearCarCache() {
   try {
     if (Keychain.contains(KEYCHAIN_DEVICE_KEY)) Keychain.remove(KEYCHAIN_DEVICE_KEY);
   } catch (_) {}
   try {
     const fm = FileManager.local();
-    [CACHE_FILE, IMG_FILE].forEach((n) => {
+    [CACHE_FILE, IMG_FILE, THUMB_FILE].forEach((n) => {
       const p = fm.joinPath(fm.documentsDirectory(), n);
       if (fm.fileExists(p)) fm.remove(p);
     });
@@ -886,8 +924,8 @@ async function main() {
       }
     }
 
-    // 照片只在 App 内预览时加载：小组件（任何尺寸）都不下载/不解码照片，避免进程被系统杀掉
-    const { data: d, image } = await fetchVehicleData(!isWidget && family !== "small");
+    // small 不加载照片；中/大尺寸小组件只解码 240px 缩略图；App 内用显示图
+    const { data: d, image } = await fetchVehicleData(family !== "small");
     if (isWidget) widgetLog("fetched ok");
     const w = buildWidget(d, family, image);
     if (isWidget) {
