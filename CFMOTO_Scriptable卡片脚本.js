@@ -494,6 +494,7 @@ function buildWidget(d, family, vehicleImage) {
   const C_DANGER = new Color("#dc2626");  // 警告/离线 - 红
 
   w.backgroundColor = C_BG;
+  try { w.backgroundStyle = "default"; } catch (_) {}   // iOS 27.2+：明确用“自定义底色”而不是系统玻璃外观
   w.setPadding(10, 12, 10, 12);
   w.spacing = 2;
 
@@ -669,6 +670,13 @@ function buildWidget(d, family, vehicleImage) {
 
 function buildFallback(title, message) {
   const w = new ListWidget();
+  // iOS 27.2：主屏小组件新增玻璃/透明外观（backgroundStyle）。不显式给底色时，
+  // 默认底色在深色/玻璃外观下可能是黑色，而下面文字是 Color.black() → 看上去就是“整块纯黑”。
+  // 所以 fallback 也强制给浅色底，保证报错文字能看见。
+  try {
+    w.backgroundColor = new Color("#ECF5FF");
+    w.backgroundStyle = "default";
+  } catch (_) {}
   w.addSpacer(10);
   const t = w.addText(title);
   t.font = Font.semiboldSystemFont(14);
